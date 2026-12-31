@@ -2,26 +2,172 @@
 
 set -ouex pipefail
 
-# Copy the contents of system_files/ of the git repo to /
-cp -avf "/ctx/system_files"/. /
+dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+dir_common="${dir}/common"
 
-### Install packages
+VERSION="$(rpm -E %fedora)"
+COPR_CHROOT="fedora-${VERSION}-$(uname -m)"
 
-# Packages can be installed from any enabled yum repo on the image.
-# RPMfusion repos are available by default in ublue main images
-# List of rpmfusion packages can be found here:
-# https://mirrors.rpmfusion.org/mirrorlist?path=free/fedora/updates/43/x86_64/repoview/index.html&protocol=https&redirect=1
+# Load declarative config file:
+CONFIG_FILE="${CONFIG_FILE:-${dir}/config.env}"
+source "${CONFIG_FILE}"
 
-# this installs a package from fedora repos
-dnf5 install -y tmux
+INSTALL_PKGS=(
+    "${BASE_PKGS[@]}"
+    "${COPR_PKGS[@]}"
+    "${EXTENSION_PKGS[@]/#/gnome-shell-extension-}"
+)
 
-# Use a COPR Example:
-#
-# dnf5 -y copr enable ublue-os/staging
-# dnf5 -y install package
-# Disable COPRs so they don't end up enabled on the final image:
-# dnf5 -y copr disable ublue-os/staging
+PKG_MNGR=(dnf)
+INSTALL=("${PKG_MNGR[@]}" -y install)
+REMOVE=("${PKG_MNGR[@]}" -y remove)
+SWAP=("${PKG_MNGR[@]}" -y swap)
 
-#### Example for enabling a System Unit File
+FUSION_REPOS=(
+    "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${VERSION}.noarch.rpm"
+    "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${VERSION}.noarch.rpm"
+)
 
-systemctl enable podman.socket
+COPR_REPOS=(
+    atim/starship
+    still/netbird
+    ublue-os/packages
+)
+
+GROUP_PKGS=(
+    multimedia
+)
+
+GROUP_OPTS=(
+    --setopt=install_weak_deps=False
+    --exclude=PackageKit-gstreamer-plugin
+)
+
+CORE_PKGS=(
+    dnf5-plugins
+)
+
+BASE_PKGS=(
+    mesa-va-drivers-freeworld       # VA-API for AMD
+    #intel-media-driver             # VA-API for Intel >= Gen 8
+    #libva-intel-driver             # VA-API for Intel <= Gen 8
+
+    fwupd
+    lshw
+    lm_sensors
+    steam-devices
+    switcheroo-control
+
+    distrobox
+    android-tools
+    just
+    htop
+    nvtop
+    fzf
+    rclone
+    wl-clipboard
+    fastfetch
+
+    qemu-kvm-core
+    libvirt
+    virt-install
+    virt-viewer
+    virt-manager
+    edk2-ovmf
+    guestfs-tools
+
+    nautilus-gsconnect
+
+    papirus-icon-theme
+    adw-gtk3-theme
+    adwaita-fonts-all
+)
+
+SWAP_PKGS=(
+    "ffmpeg-free ffmpeg"            # Format: "old new"
+)
+
+COPR_PKGS=(
+    starship
+    netbird
+    uupd
+)
+
+EXTENSION_PKGS=(
+    appindicator
+    just-perfection
+    gsconnect
+    caffeine
+    dash-to-panel
+    ddterm
+    freon
+    gamemode
+    #screen-autorotate
+)
+
+RM_PKGS=(
+    gnome-software
+    gnome-software-rpm-ostree
+    gnome-tour
+    gnome-classic-session
+    gnome-extensions-app
+    gnome-shell-extension-apps-menu
+    gnome-shell-extension-launch-new-instance
+    gnome-shell-extension-places-menu
+    gnome-shell-extension-window-list
+    #gnome-shell-extension-common
+    gnome-browser-connector
+    gnome-system-monitor
+
+    fedora-bookmarks
+    fedora-chromium-config
+    fedora-chromium-config-gnome
+    firefox
+    firefox-langpacks
+)
+
+ENABLE_UNITS=(
+    libvirtd.socket
+    netbird.service
+    uupd.timer
+)
+
+MASK_UNITS=(
+    bootc-fetch-apply-updates.timer
+    rpm-ostreed-automatic.timer
+)
+
+if [[ -d /ctx/system_files ]]; then
+    cp -avf /ctx/system_files/. /
+fi
+
+"${INSTALL[@]}" "${CORE_PKGS[@]}"
+"${REMOVE[@]}" "${RM_PKGS[@]}"
+"${INSTALL[@]}" "${FUSION_REPOS[@]}"
+
+for pair in "${SWAP_PKGS[@]}"; do
+    read -r old new <<< "${pair}"
+    "${SWAP[@]}" "${old}" "${new}" --allowerasing
+done
+
+"${INSTALL[@]}" "${GROUP_PKGS[@]/#/@}" "${GROUP_OPTS[@]}"
+
+for repo in "${COPR_REPOS[@]}"; do
+    "${PKG_MNGR[@]}" -y copr enable "${repo}" "${COPR_CHROOT}"
+done
+
+"${INSTALL[@]}" "${INSTALL_PKGS[@]}"
+
+for repo in "${COPR_REPOS[@]}"; do
+    "${PKG_MNGR[@]}" -y copr disable "${repo}"
+done
+
+systemctl enable "${ENABLE_UNITS[@]}"
+systemctl mask "${MASK_UNITS[@]}"
+
+if rpm -q kernel-devel >/dev/null 2>&1; then
+    rpm --erase --nodeps kernel-devel
+fi
+
+rm -rf /usr/src /usr/share/doc
+"${PKG_MNGR[@]}" -y clean all
